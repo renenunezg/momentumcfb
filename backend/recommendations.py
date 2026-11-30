@@ -982,14 +982,18 @@ def grade_recommendations(
         if pick.outcome != "pending" or pick.game_id not in schedule.index:
             continue
         game = schedule.loc[pick.game_id]
-        if game["home_team"] != pick.home_team or game["away_team"] != pick.away_team:
+        teams = (game["home_team"], game["away_team"])
+        # A playoff host decided after the pick swaps the same two teams; any
+        # other change means the id no longer names the priced fixture.
+        swapped = teams == (pick.away_team, pick.home_team)
+        if teams != (pick.home_team, pick.away_team) and not swapped:
             raise ValueError(f"game {pick.game_id}: schedule identity changed")
         current_start = _timestamp(game["start_date"])
         if pd.isna(current_start):
             continue
-        # A changed kickoff voids the original price contract. Do not reuse a
-        # recommendation on a postponed or rescheduled fixture.
-        if current_start != _timestamp(pick.start_date):
+        # A changed kickoff or host voids the original price contract. Do not
+        # reuse a recommendation on a postponed, rescheduled or moved fixture.
+        if swapped or current_start != _timestamp(pick.start_date):
             event = PickEvent.KICKOFF_MOVED
         elif (
             pd.isna(game["completed"])

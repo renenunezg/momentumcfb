@@ -585,6 +585,19 @@ def test_recommendation_flags_and_settlement_use_recorded_prices(monkeypatch):
     assert grade_recommendations(frozen, games.assign(start_date=None)).empty
     with pytest.raises(ValueError, match="identity changed"):
         grade_recommendations(frozen, games.assign(start_date=None, home_team="Wrong"))
+    # A host flipped after the decision (FCS playoff 401934098, 2026) voids a
+    # pick and passes a no-play instead of failing the weekly run.
+    flipped = grade_recommendations(
+        frozen,
+        games.assign(home_team="Away", away_team="Home"),
+        graded_at=now + pd.Timedelta(days=2),
+    ).merge(frozen[["game_id", "market", "status"]], on=["game_id", "market"])
+    assert len(flipped) == len(frozen)
+    assert (
+        flipped.outcome
+        == flipped.status.map(dict(recommended="void", no_play="no_play"))
+    ).all()
+    assert flipped.profit_units.eq(0).all()
     # Re-scheduling invalidates the recommendation at its original kickoff.
     games.loc[games.id.eq(5), "start_date"] = "2026-08-30T16:00:00Z"
     # CFBD medians: game 1 closed home -6 / 46.5 / -240 (moved toward the
