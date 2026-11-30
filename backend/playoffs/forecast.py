@@ -194,13 +194,20 @@ def run_simulation(state, schedule, reg, n, seed, independent=False, random_ties
     rng = np.random.default_rng(seed)
     draws = state.draw_state(rng, n)
     future = np.flatnonzero([not np.isfinite(g["margin"]) for g in reg])
-    projections = state.project(schedule.iloc[future])
-    state.validate_marginal_variance(projections)
     margins = np.tile([g["margin"] for g in reg], (n, 1))
-    margins[:, future] = state.sample(projections, rng, draws, independent=independent)
-    p = probability(projections)
-    se = np.sqrt(np.maximum(p * (1 - p), 1 / n) / n)
-    marginal_z = float(np.max(abs((margins[:, future] > 0).mean(0) - p) / se))
+    # Once the regular season is final only title games and the bracket remain,
+    # so there is nothing to project or check here.
+    marginal_z = 0.0
+    projections = pd.DataFrame()
+    if future.size:
+        projections = state.project(schedule.iloc[future])
+        state.validate_marginal_variance(projections)
+        margins[:, future] = state.sample(
+            projections, rng, draws, independent=independent
+        )
+        p = probability(projections)
+        se = np.sqrt(np.maximum(p * (1 - p), 1 / n) / n)
+        marginal_z = float(np.max(abs((margins[:, future] > 0).mean(0) - p) / se))
     A, offset = m.matrix(reg)
     prior = m.prior_for(2026, e.CFG["rho"], e.CFG["ridge"])
     inverse = np.linalg.inv(A.T @ A + e.CFG["ridge"] * np.eye(m.T))
