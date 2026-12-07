@@ -18,6 +18,7 @@ whose venue or either team's location is unknown gets no term.
 """
 
 import logging
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -33,14 +34,22 @@ TRAVEL_CENTER_POINTS = 0.9553
 EARTH_RADIUS_MILES = 3958.8
 
 
-def _teams_snapshot(season: int) -> pd.DataFrame:
+def teams_snapshot_path(season: int) -> Path | None:
+    """The season's /teams snapshot on disk, if any."""
     for path in (
         store.RAW_DIR / "players" / str(season) / "teams.parquet",
         store.RAW_DIR / "preseason" / str(season) / "teams.parquet",
     ):
         if path.exists():
-            return pd.read_parquet(path, columns=["id", "location"])
-    raise FileNotFoundError(f"no {season} /teams snapshot for team locations")
+            return path
+    return None
+
+
+def _teams_snapshot(season: int) -> pd.DataFrame:
+    path = teams_snapshot_path(season)
+    if path is None:
+        raise FileNotFoundError(f"no {season} /teams snapshot for team locations")
+    return pd.read_parquet(path, columns=["id", "location"])
 
 
 def team_locations(season: int) -> tuple[dict[int, tuple], dict[int, tuple]]:

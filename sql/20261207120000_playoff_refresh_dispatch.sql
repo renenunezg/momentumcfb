@@ -2,7 +2,7 @@
 -- completed playoff game reaches the site the next day. The weekly update also
 -- refreshes it on Mondays, but the last January Monday precedes the national
 -- championship. 13:00 UTC follows the latest West Coast finish; the refresh
--- skips outside its reviewed season window and spends three CFBD calls a run.
+-- skips outside its reviewed season window and spends four CFBD calls a run.
 select cron.schedule('cfb-playoff-refresh-dispatch', '0 13 * 1,12 *', $dispatch$
   select net.http_post(
     url := 'https://api.github.com/repos/renenunezg/momentumcfb/dispatches',

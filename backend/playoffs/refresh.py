@@ -7,10 +7,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
+import pandas as pd
+
 from backend.cfbd.client import CFBDClient
+from backend.etl.ingest import to_snake, write_parquet
 from backend.etl.store import completed_forecast_run
+from backend.model.travel import teams_snapshot_path
 from backend.playoffs.forecast import SELECTED, build
 from backend.playoffs.publish import publish, validate
+from backend.publish import teams_path
 
 
 def main():
@@ -46,13 +51,19 @@ def main():
         args.inputs = args.output / now.strftime("inputs-%Y%m%dT%H%M%SZ")
         args.inputs.mkdir()
         client = CFBDClient(
-            max_calls=int(os.getenv("CFBD_MAX_CALLS", "3")),
+            max_calls=int(os.getenv("CFBD_MAX_CALLS", "4")),
             min_remaining=3000,
             usage_file=Path(os.environ["CFBD_USAGE_FILE"])
             if os.getenv("CFBD_USAGE_FILE")
             else args.inputs / "usage.json",
         )
-        client.ensure_budget(3)
+        # The model's travel term reads team stadiums from the season's /teams
+        # snapshot, which a fresh runner lacks outside the weekly update.
+        teams_missing = teams_snapshot_path(args.season) is None
+        client.ensure_budget(3 + teams_missing)
+        if teams_missing:
+            teams = to_snake(pd.DataFrame(client.get("/teams", {"year": args.season})))
+            write_parquet(teams, teams_path(args.season))
         for name, endpoint, params in [
             ("games", "/games", {"year": args.season, "seasonType": "regular"}),
             ("postseason", "/games", {"year": args.season, "seasonType": "postseason"}),
