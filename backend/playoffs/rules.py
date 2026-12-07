@@ -7,6 +7,11 @@ from backend.playoffs import resume as m
 LEAGUES = m.DATA["leagues"]
 CFG = m.DATA["config"]
 INELIGIBLE = {}
+# Seeds are 1-based. Each bye seed hosts the winner of one first-round game,
+# given as [home, away, bye]; the first two paths meet in one semifinal and the
+# last two in the other.
+BRACKET_PATHS = [(8, 9, 1), (5, 12, 4), (7, 10, 2), (6, 11, 3)]
+ROUNDS = ["First round", "Quarterfinal", "Semifinal", "Championship"]
 
 
 def current_games():

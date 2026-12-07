@@ -18,6 +18,9 @@ TEAM_COLUMNS = [
     "expected_losses",
     "selection_sensitivity",
     "dependence_tiebreak_sensitivity",
+    "quarterfinal",
+    "semifinal",
+    "final",
 ]
 GAME_COLUMNS = [
     "id",

@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 from backend.cfbd.client import CFBDClient
 from backend.etl.store import completed_forecast_run
-from backend.playoffs.forecast import build
+from backend.playoffs.forecast import SELECTED, build
 from backend.playoffs.publish import publish, validate
 
 
@@ -22,8 +22,12 @@ def main():
     parser.add_argument("--publish", action="store_true")
     args = parser.parse_args()
     now = datetime.now(timezone.utc)
-    if args.season != 2026 or now >= datetime(2026, 12, 7, tzinfo=timezone.utc):
-        print("No refresh: outside the reviewed 2026 pre-selection window")
+    # Before selection the field is simulated; after it the announced bracket is
+    # played. Playoff results are not modeled, so the forecast stops at kickoff.
+    if args.season != 2026 or now >= datetime.fromisoformat(SELECTED["first_kickoff"]):
+        print(
+            "No refresh: outside the reviewed 2026 window before the first CFP kickoff"
+        )
         return
     if args.archive is None:
         from backend.config import PROCESSED_DIR

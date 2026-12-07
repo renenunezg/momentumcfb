@@ -8,12 +8,15 @@ from pathlib import Path
 import numpy as np
 from sqlalchemy import text
 
+from backend.playoffs.rules import BRACKET_PATHS, ROUNDS
 from backend.playoffs.serving_payload import GAME_COLUMNS, TEAM_COLUMNS
 
 
 def validate(payload):
     if payload["schema_version"] != 2 or payload["season"] != 2026:
         raise ValueError("Only the reviewed 2026 compact contract is supported")
+    if payload["stage"] not in ("projected", "selected"):
+        raise ValueError("Unknown forecast stage")
     if (
         payload["team_columns"] != TEAM_COLUMNS
         or payload["game_columns"] != GAME_COLUMNS
@@ -28,12 +31,20 @@ def validate(payload):
             if not np.isfinite(t[key]) or not 0 <= t[key] <= 1:
                 raise ValueError(f"Invalid probability: {key}")
         if not (
-            t["champion"] <= t["playoff"]
-            and t["bye"] <= t["playoff"]
+            t["champion"] <= t["final"] <= t["semifinal"]
+            and t["semifinal"] <= t["quarterfinal"] <= t["playoff"]
+            and t["bye"] <= t["quarterfinal"]
             and t["conference_champion"] <= t["conference_title_game"]
         ):
             raise ValueError("Inconsistent nested probabilities")
-    for key, total in [("playoff", 12), ("bye", 4), ("champion", 1)]:
+    for key, total in [
+        ("playoff", 12),
+        ("bye", 4),
+        ("quarterfinal", 8),
+        ("semifinal", 4),
+        ("final", 2),
+        ("champion", 1),
+    ]:
         np.testing.assert_allclose(
             sum(t[key] for t in teams), total, atol=1e-10, rtol=0
         )
@@ -53,6 +64,11 @@ def validate(payload):
         or not ids.issuperset(s["team_id"] for s in bracket)
     ):
         raise ValueError("Invalid bracket")
+    validate_path(payload["path"], bracket)
+    if payload["stage"] == "selected" and any(
+        t["playoff"] != (t["id"] in {s["team_id"] for s in bracket}) for t in teams
+    ):
+        raise ValueError("A selected field is certain")
     names = ids | {int(i) for i in payload["opponent_names"]}
     games = [dict(zip(GAME_COLUMNS, row, strict=True)) for row in payload["games"]]
     if len({g["id"] for g in games}) != len(games):
@@ -73,6 +89,32 @@ def validate(payload):
         raise ValueError("Stale or future-dated forecast; regenerate before publishing")
     json.dumps(payload, allow_nan=False)
     return payload
+
+
+def validate_path(path, bracket):
+    """Replay the filled bracket: pairings follow the seeds and favorites advance."""
+    team = {s["seed"]: s["team_id"] for s in bracket}
+    seed = {t: s for s, t in team.items()}
+    if [g["round"] for g in path] != [
+        r for r, k in zip(ROUNDS, [4, 4, 2, 1]) for _ in range(k)
+    ]:
+        raise ValueError("Incomplete bracket path")
+    for g in path:
+        p = g["home_win_probability"]
+        if (
+            not 0 <= p <= 1
+            or g["home_seed"] != seed.get(g["home"])
+            or g["away_seed"] != seed.get(g["away"])
+            or g["home_seed"] >= g["away_seed"]
+            or g["winner"] != (g["home"] if p >= 0.5 else g["away"])
+        ):
+            raise ValueError("Invalid bracket game")
+    winners = [g["winner"] for g in path]
+    expected = [{team[h], team[a]} for h, a, _ in BRACKET_PATHS]
+    expected += [{team[bye], w} for (_, _, bye), w in zip(BRACKET_PATHS, winners[:4])]
+    expected += [set(winners[4:6]), set(winners[6:8]), set(winners[8:10])]
+    if [{g["home"], g["away"]} for g in path] != expected:
+        raise ValueError("Bracket path does not follow the seeds")
 
 
 def publish(path):

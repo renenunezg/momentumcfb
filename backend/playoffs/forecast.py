@@ -19,10 +19,13 @@ from backend.model.joint_scoring import fit_joint_scoring
 from backend.model.preseason import scoring_priors_from_ratings
 from backend.playoffs import selection as c
 from backend.playoffs.game_model import ForecastState, probability
+from backend.playoffs.rules import BRACKET_PATHS, ROUNDS
 from backend.playoffs.serving_payload import compact
 
 ROOT = Path(__file__).resolve().parent
 RULES_URL = "https://collegefootballplayoff.com/sports/2024/5/29/12-team-format"
+# CFBD notes on a conference title game, e.g. "SEC Championship".
+TITLE_GAME = r"Championship(?: Game)?$"
 FLEX_URL = "https://pac-12.com/news/2026/2/9/general-the-new-pac-12-announces-its-2026-football-schedule.aspx"
 
 
@@ -95,7 +98,7 @@ def prepare_schedule(schedule, cutoff):
     schedule = schedule[schedule.start_date.lt("2026-12-07")].copy()
     # Title games are simulated from the standings; CFBD lists a conference
     # championship as a regular game once both participants clinch.
-    title_game = schedule.notes.fillna("").str.contains(r"Championship( Game)?$")
+    title_game = schedule.notes.fillna("").str.contains(TITLE_GAME)
     schedule = schedule[~title_game].copy()
     additions = []
     for g in c.e.current_games():
@@ -180,6 +183,107 @@ def prepare_schedule(schedule, cutoff):
     return schedule, reg, additions
 
 
+def matchups(state, pairs, neutral):
+    """Project each distinct pairing of team indexes once."""
+    m = c.m
+    catalog = state.fit.teams.set_index("team_id")
+    records = []
+    for j, (h, a) in enumerate(pairs):
+        hid, aid = int(m.IDS[h]), int(m.IDS[a])
+        records.append(
+            dict(
+                game_id=980000000 + j,
+                season=2026,
+                week=16,
+                home_team_id=hid,
+                away_team_id=aid,
+                home_team=catalog.loc[hid, "team"],
+                away_team=catalog.loc[aid, "team"],
+                neutral_site=neutral,
+            )
+        )
+    projected = state.project(pd.DataFrame(records))
+    state.validate_marginal_variance(projected)
+    return projected
+
+
+def bracket_rounds(state, seeds, rng, draws, independent=False):
+    """Play every round for each simulated field; return each team's chance to
+    reach the quarterfinals, semifinals and final and to win the title."""
+
+    def play(h, a, neutral):
+        unique, inv = np.unique(np.stack([h, a], axis=1), axis=0, return_inverse=True)
+        frame = matchups(state, unique, neutral).iloc[inv].reset_index(drop=True)
+        margin = state.sample(frame, rng, draws, per_path=True, independent=independent)
+        return np.where(margin > 0, h, a)
+
+    r1 = np.stack(
+        [play(seeds[:, h - 1], seeds[:, a - 1], False) for h, a, _ in BRACKET_PATHS],
+        axis=1,
+    )
+    qf = np.stack(
+        [
+            play(seeds[:, bye - 1], r1[:, j], True)
+            for j, (_, _, bye) in enumerate(BRACKET_PATHS)
+        ],
+        axis=1,
+    )
+    sf = np.stack(
+        [play(qf[:, 0], qf[:, 1], True), play(qf[:, 2], qf[:, 3], True)], axis=1
+    )
+    winner = play(sf[:, 0], sf[:, 1], True)
+    rounds = [np.concatenate([seeds[:, :4], r1], axis=1), qf, sf, winner[:, None]]
+    n = len(seeds)
+    round_p = [np.bincount(x.ravel(), minlength=c.m.T) / n for x in rounds]
+    for arr, total in zip(round_p, [8, 4, 2, 1]):
+        np.testing.assert_allclose(arr.sum(), total, atol=1e-12)
+    return round_p
+
+
+def favorite_path(state, field):
+    """Fill out one bracket: every game with its win chance, the favorite advancing.
+
+    `field` holds the twelve team indexes in seed order. First-round games are
+    at the higher seed; every later round is neutral. The first team listed is
+    the better seed, and its win chance is `home_win_probability`.
+    """
+    m = c.m
+    seed_of = {int(t): s + 1 for s, t in enumerate(field)}
+    path = []
+
+    def play(round_name, pairs, neutral):
+        pairs = [tuple(sorted(p, key=lambda t: seed_of[t])) for p in pairs]
+        projected = matchups(state, pairs, neutral)
+        winners = []
+        for (h, a), p in zip(pairs, probability(projected)):
+            winner = h if p >= 0.5 else a
+            winners.append(winner)
+            path.append(
+                dict(
+                    round=round_name,
+                    home=int(m.IDS[h]),
+                    away=int(m.IDS[a]),
+                    home_seed=seed_of[h],
+                    away_seed=seed_of[a],
+                    home_win_probability=float(p),
+                    winner=int(m.IDS[winner]),
+                )
+            )
+        return winners
+
+    r1 = play(
+        ROUNDS[0], [(field[h - 1], field[a - 1]) for h, a, _ in BRACKET_PATHS], False
+    )
+    qf = play(
+        ROUNDS[1],
+        [(field[bye - 1], w) for (_, _, bye), w in zip(BRACKET_PATHS, r1)],
+        True,
+    )
+    sf = play(ROUNDS[2], [(qf[0], qf[1]), (qf[2], qf[3])], True)
+    play(ROUNDS[3], [tuple(sf)], True)
+    return path
+
+
 def seeded_field(score, champs, eligible):
     qualified, rank = c.e.field(score, champs, eligible, 2026)
     order = np.argsort(np.where(qualified, rank, 10000), axis=1)[:, :12]
@@ -262,53 +366,7 @@ def run_simulation(state, schedule, reg, n, seed, independent=False, random_ties
     )
     seed_support = support[seeds, np.arange(12)].sum(1)
     representative = int(candidates[np.argmax(seed_support[candidates])])
-    catalog = state.fit.teams.set_index("team_id")
-
-    def matchup(h, a, neutral):
-        unique, inv = np.unique(np.stack([h, a], axis=1), axis=0, return_inverse=True)
-        records = []
-        for j, (hi, ai) in enumerate(unique):
-            hid, aid = int(m.IDS[hi]), int(m.IDS[ai])
-            records.append(
-                dict(
-                    game_id=980000000 + j,
-                    season=2026,
-                    week=16,
-                    home_team_id=hid,
-                    away_team_id=aid,
-                    home_team=catalog.loc[hid, "team"],
-                    away_team=catalog.loc[aid, "team"],
-                    neutral_site=neutral,
-                )
-            )
-        projected = state.project(pd.DataFrame(records))
-        state.validate_marginal_variance(projected)
-        frame = projected.iloc[inv].reset_index(drop=True)
-        margin = state.sample(frame, rng, draws, per_path=True, independent=independent)
-        return np.where(margin > 0, h, a)
-
-    r1 = np.stack(
-        [
-            matchup(seeds[:, hi - 1], seeds[:, lo - 1], False)
-            for hi, lo in [(8, 9), (5, 12), (7, 10), (6, 11)]
-        ],
-        axis=1,
-    )
-    qf = np.stack(
-        [
-            matchup(seeds[:, bye - 1], r1[:, j], True)
-            for j, bye in enumerate([1, 4, 2, 3])
-        ],
-        axis=1,
-    )
-    sf = np.stack(
-        [matchup(qf[:, 0], qf[:, 1], True), matchup(qf[:, 2], qf[:, 3], True)], axis=1
-    )
-    winner = matchup(sf[:, 0], sf[:, 1], True)
-    rounds = [np.concatenate([seeds[:, :4], r1], axis=1), qf, sf, winner[:, None]]
-    round_p = [np.bincount(x.ravel(), minlength=m.T) / n for x in rounds]
-    for arr, total in zip(round_p, [8, 4, 2, 1]):
-        np.testing.assert_allclose(arr.sum(), total, atol=1e-12)
+    round_p = bracket_rounds(state, seeds, rng, draws, independent)
     p = q.mean(0)
     bye = counts[:, :4].sum(1) / n
     for earlier, later in zip([p, *round_p[:-1]], round_p):
@@ -334,6 +392,111 @@ def run_simulation(state, schedule, reg, n, seed, independent=False, random_ties
         projections=projections,
         future=future,
         margins=margins,
+        title_won=np.zeros(m.T, int),
+        title_lost=np.zeros(m.T, int),
+    )
+
+
+SELECTED = json.loads((ROOT / "selected_2026.json").read_text())
+P4 = ["1", "4", "5", "8"]
+
+
+def selection_announced(cutoff):
+    return cutoff >= pd.Timestamp(SELECTED["announced_at"])
+
+
+def title_results(schedule, cutoff):
+    """Each conference's final title game as (winner, loser) team indexes."""
+    m = c.m
+    fbs = m.MEM[2026]
+    title_game = schedule.notes.fillna("").str.contains(TITLE_GAME)
+    # Lower-division title and playoff games share the naming.
+    title_game &= schedule.home_team_id.astype(str).isin(fbs) | (
+        schedule.away_team_id.astype(str).isin(fbs)
+    )
+    results = {}
+    for r in schedule[title_game].itertuples():
+        h, a = str(r.home_team_id), str(r.away_team_id)
+        conf = fbs.get(h, {}).get("conf")
+        if conf is None or conf != fbs.get(a, {}).get("conf"):
+            raise ValueError(f"Title game outside one conference: {r.game_id}")
+        if conf in results:
+            raise ValueError(f"Two title games for conference {conf}")
+        margin = float(r.home_points - r.away_points)
+        if not (r.completed and r.start_date < cutoff) or not margin:
+            raise ValueError(f"Title game not final: {r.game_id}")
+        winner, loser = (h, a) if margin > 0 else (a, h)
+        results[conf] = (m.IX[winner], m.IX[loser])
+    missing = set(c.e.LEAGUES) - set(results)
+    if missing:
+        raise ValueError(f"No final title game for conferences {sorted(missing)}")
+    return results
+
+
+def selected_field(titles):
+    """The announced seeds as team indexes, checked against the access rules."""
+    m = c.m
+    field = [m.IX[str(team)] for team in SELECTED["seeds"]]
+    eligible = {m.IX[i] for i in m.MEM[2026]}
+    if len(set(field)) != 12 or not set(field) <= eligible:
+        raise ValueError("The announced field must be twelve distinct FBS teams")
+    champions = {conf: winner for conf, (winner, _) in titles.items()}
+    if any(champions[conf] not in field for conf in P4):
+        raise ValueError("A Power 4 champion is missing from the announced field")
+    if not any(t in field for conf, t in champions.items() if conf not in P4):
+        raise ValueError("No Group of 6 champion in the announced field")
+    return np.array(field)
+
+
+def run_selected(state, reg, titles, n, seed, independent=False):
+    """Play the announced bracket from the frozen weekly fit; the field is known."""
+    m = c.m
+    if not all(np.isfinite(g["margin"]) for g in reg):
+        raise ValueError("A regular-season game is unplayed after selection")
+    field = selected_field(titles)
+    eligible = np.array([m.IX[i] for i in m.MEM[2026]])
+    rng = np.random.default_rng(seed)
+    draws = state.draw_state(rng, n)
+    round_p = bracket_rounds(state, np.tile(field, (n, 1)), rng, draws, independent)
+    playoff = np.zeros(m.T)
+    playoff[field] = 1.0
+    bye = np.zeros(m.T)
+    bye[field[:4]] = 1.0
+    seed_probability = np.zeros((m.T, 12))
+    seed_probability[field, np.arange(12)] = 1.0
+    title_won = np.zeros(m.T, int)
+    title_lost = np.zeros(m.T, int)
+    for winner, loser in titles.values():
+        title_won[winner] += 1
+        title_lost[loser] += 1
+    wins = np.zeros(m.T)
+    losses = np.zeros(m.T)
+    for g in reg:
+        for i, won in [(g["h"], g["margin"] > 0), (g["a"], g["margin"] < 0)]:
+            if i >= 0:
+                wins[i] += won
+                losses[i] += not won
+    return dict(
+        eligible=eligible,
+        probability=playoff,
+        bye=bye,
+        rounds=round_p,
+        alt=playoff,
+        seed_probability=seed_probability,
+        title=title_won.astype(float),
+        title_game=(title_won + title_lost).astype(float),
+        expected_wins=wins + title_won,
+        expected_losses=losses + title_lost,
+        representative=field,
+        representative_champs=title_won.astype(bool),
+        half_difference=0.0,
+        marginal_z=0.0,
+        tie_counts={},
+        projections=pd.DataFrame(),
+        future=np.array([], int),
+        margins=None,
+        title_won=title_won,
+        title_lost=title_lost,
     )
 
 
@@ -345,29 +508,35 @@ def build(args):
     retrieved = json.loads((inputs / "retrieved.json").read_text())
     cutoff = pd.Timestamp(retrieved["retrieved_at"])
     state, schedule, replay_delta = read_state(args.archive, raw)
+    selected = selection_announced(cutoff)
+    titles = title_results(schedule, cutoff) if selected else None
     schedule, reg, additions = prepare_schedule(schedule, cutoff)
     print(
         "Frozen weekly fit reproduced; simulating",
         args.n,
-        "seasons;",
+        "announced brackets;" if selected else "seasons;",
         len(reg),
         "games",
         flush=True,
     )
-    sim = run_simulation(state, schedule, reg, args.n, args.seed)
-    print(
-        "Primary simulation complete; running dependence/tiebreak sensitivity",
-        flush=True,
-    )
-    sensitivity = run_simulation(
-        state,
-        schedule,
-        reg,
-        args.sensitivity_n,
-        args.seed + 1,
-        independent=True,
-        random_ties=True,
-    )
+    if selected:
+        # Only the bracket is left, so qualification has no sensitivity to report.
+        sim = sensitivity = run_selected(state, reg, titles, args.n, args.seed)
+    else:
+        sim = run_simulation(state, schedule, reg, args.n, args.seed)
+        print(
+            "Primary simulation complete; running dependence/tiebreak sensitivity",
+            flush=True,
+        )
+        sensitivity = run_simulation(
+            state,
+            schedule,
+            reg,
+            args.sensitivity_n,
+            args.seed + 1,
+            independent=True,
+            random_ties=True,
+        )
     rankings = json.loads((inputs / "rankings.json").read_text())
     ap_week = max(
         w["week"] for w in rankings if any(p["poll"] == "AP Top 25" for p in w["polls"])
@@ -416,8 +585,8 @@ def build(args):
                 team=m.NAMES[i],
                 conference=c.e.LEAGUES.get(conf, "Independent"),
                 ap_rank=ap.get(int(m.IDS[i])),
-                wins=int(w),
-                losses=len(known) - int(w),
+                wins=int(w + sim["title_won"][i]),
+                losses=len(known) - int(w) + int(sim["title_lost"][i]),
                 conference_wins=int(cw),
                 conference_losses=len(conf_games) - int(cw),
                 playoff=p,
@@ -446,21 +615,19 @@ def build(args):
         )
         for j, i in enumerate(sim["representative"])
     ]
-    payload = dict(
-        schema_version=1,
-        season=2026,
-        status="published",
-        model=FORECAST_MODEL_VERSION,
-        model_as_of=state.cutoff.isoformat(),
-        results_as_of=cutoff.isoformat(),
-        ap_week=ap_week,
-        draws=args.n,
-        selector="fitted_schedule_adjusted_record",
-        teams=teams,
-        bracket=bracket,
-        rules_url=RULES_URL,
-        bracket_method="One legal simulated field maximizing aggregate qualification support, then seed support.",
-        limitations=[
+    if selected:
+        method = "The field and seeds announced by the CFP selection committee."
+        limitations = [
+            "The selection committee announced this field and its seeds on December 6, 2026.",
+            "The filled bracket advances the model favorite in every game; round odds simulate every outcome.",
+            "Weekly team strength is frozen, and simulated rounds share its uncertainty.",
+            "First-round games are at the higher seed; every later round is neutral.",
+            "Playoff results are not modeled; these odds are as of the announcement.",
+            "Sampling precision is not a confidence interval for real-world model accuracy.",
+        ]
+    else:
+        method = "One legal simulated field maximizing aggregate qualification support, then seed support."
+        limitations = [
             "Experimental CFP selection; historical validation covers only two 12-team seasons.",
             "AP ranks are display context, not an extra fitted selection weight.",
             "Weekly team strength is frozen; completed results update the playoff path.",
@@ -471,7 +638,24 @@ def build(args):
             "Army-Navy is after selection and is excluded from qualification resumes.",
             "Reproduces the archived weekly model; published game forecasts remain unchanged.",
             "Sampling precision is not a confidence interval for real-world model accuracy.",
-        ],
+        ]
+    payload = dict(
+        schema_version=1,
+        season=2026,
+        status="published",
+        stage="selected" if selected else "projected",
+        model=FORECAST_MODEL_VERSION,
+        model_as_of=state.cutoff.isoformat(),
+        results_as_of=cutoff.isoformat(),
+        ap_week=ap_week,
+        draws=args.n,
+        selector="committee" if selected else "fitted_schedule_adjusted_record",
+        teams=teams,
+        bracket=bracket,
+        path=favorite_path(state, sim["representative"]),
+        rules_url=SELECTED["source"] if selected else RULES_URL,
+        bracket_method=method,
+        limitations=limitations,
     )
     audit_body = json.dumps(payload, separators=(",", ":"), allow_nan=False)
     (output / "forecast-audit.json").write_text(audit_body)
@@ -493,6 +677,9 @@ def build(args):
         draws=args.n,
         probability_mass=sum(t["playoff"] for t in teams),
         bye_mass=sum(t["bye"] for t in teams),
+        quarterfinal_mass=sum(t["quarterfinal"] for t in teams),
+        semifinal_mass=sum(t["semifinal"] for t in teams),
+        final_mass=sum(t["final"] for t in teams),
         champion_mass=sum(t["champion"] for t in teams),
         max_game_probability_monte_carlo_z=sim["marginal_z"],
         max_split_half_difference_pp=100 * sim["half_difference"],
@@ -516,6 +703,7 @@ def build(args):
         ROOT / "selection.py",
         ROOT / "game_model.py",
         ROOT / "season_2026.json",
+        ROOT / "selected_2026.json",
         ROOT / "resume.py",
         ROOT / "rules.py",
         *Path("backend/model").glob("*.py"),
