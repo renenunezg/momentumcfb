@@ -23,11 +23,9 @@ def main():
     args = parser.parse_args()
     now = datetime.now(timezone.utc)
     # Before selection the field is simulated; after it the announced bracket is
-    # played. Playoff results are not modeled, so the forecast stops at kickoff.
-    if args.season != 2026 or now >= datetime.fromisoformat(SELECTED["first_kickoff"]):
-        print(
-            "No refresh: outside the reviewed 2026 window before the first CFP kickoff"
-        )
+    # played, keeping each completed playoff game, through the title game.
+    if args.season != 2026 or now >= datetime.fromisoformat(SELECTED["last_refresh"]):
+        print("No refresh: outside the reviewed 2026 playoff window")
         return
     if args.archive is None:
         from backend.config import PROCESSED_DIR
@@ -48,15 +46,16 @@ def main():
         args.inputs = args.output / now.strftime("inputs-%Y%m%dT%H%M%SZ")
         args.inputs.mkdir()
         client = CFBDClient(
-            max_calls=int(os.getenv("CFBD_MAX_CALLS", "2")),
+            max_calls=int(os.getenv("CFBD_MAX_CALLS", "3")),
             min_remaining=3000,
             usage_file=Path(os.environ["CFBD_USAGE_FILE"])
             if os.getenv("CFBD_USAGE_FILE")
             else args.inputs / "usage.json",
         )
-        client.ensure_budget(2)
+        client.ensure_budget(3)
         for name, endpoint, params in [
             ("games", "/games", {"year": args.season, "seasonType": "regular"}),
+            ("postseason", "/games", {"year": args.season, "seasonType": "postseason"}),
             ("rankings", "/rankings", {"year": args.season}),
         ]:
             data = client.get(endpoint, params, retries=1, timeout=30)

@@ -207,15 +207,24 @@ def matchups(state, pairs, neutral):
     return projected
 
 
-def bracket_rounds(state, seeds, rng, draws, independent=False):
+def bracket_rounds(state, seeds, rng, draws, independent=False, results=None):
     """Play every round for each simulated field; return each team's chance to
-    reach the quarterfinals, semifinals and final and to win the title."""
+    reach the quarterfinals, semifinals and final and to win the title.
+
+    `results` maps each completed playoff pairing to its real winner, which
+    replaces the simulated one.
+    """
 
     def play(h, a, neutral):
         unique, inv = np.unique(np.stack([h, a], axis=1), axis=0, return_inverse=True)
         frame = matchups(state, unique, neutral).iloc[inv].reset_index(drop=True)
         margin = state.sample(frame, rng, draws, per_path=True, independent=independent)
-        return np.where(margin > 0, h, a)
+        winner = np.where(margin > 0, h, a)
+        for pair, result in (results or {}).items():
+            x, y = tuple(pair)
+            played = ((h == x) & (a == y)) | ((h == y) & (a == x))
+            winner[played] = result["winner"]
+        return winner
 
     r1 = np.stack(
         [play(seeds[:, h - 1], seeds[:, a - 1], False) for h, a, _ in BRACKET_PATHS],
@@ -240,14 +249,16 @@ def bracket_rounds(state, seeds, rng, draws, independent=False):
     return round_p
 
 
-def favorite_path(state, field):
+def favorite_path(state, field, results=None):
     """Fill out one bracket: every game with its win chance, the favorite advancing.
 
     `field` holds the twelve team indexes in seed order. First-round games are
     at the higher seed; every later round is neutral. The first team listed is
-    the better seed, and its win chance is `home_win_probability`.
+    the better seed, and its pregame win chance is `home_win_probability`. A
+    completed game in `results` advances its real winner and carries the score.
     """
     m = c.m
+    results = results or {}
     seed_of = {int(t): s + 1 for s, t in enumerate(field)}
     path = []
 
@@ -256,7 +267,8 @@ def favorite_path(state, field):
         projected = matchups(state, pairs, neutral)
         winners = []
         for (h, a), p in zip(pairs, probability(projected)):
-            winner = h if p >= 0.5 else a
+            result = results.get(frozenset((h, a)))
+            winner = result["winner"] if result else h if p >= 0.5 else a
             winners.append(winner)
             path.append(
                 dict(
@@ -267,6 +279,8 @@ def favorite_path(state, field):
                     away_seed=seed_of[a],
                     home_win_probability=float(p),
                     winner=int(m.IDS[winner]),
+                    home_points=result["points"][h] if result else None,
+                    away_points=result["points"][a] if result else None,
                 )
             )
         return winners
@@ -281,6 +295,8 @@ def favorite_path(state, field):
     )
     sf = play(ROUNDS[2], [(qf[0], qf[1]), (qf[2], qf[3])], True)
     play(ROUNDS[3], [tuple(sf)], True)
+    if sum(g["home_points"] is not None for g in path) != len(results):
+        raise ValueError("A completed playoff game does not fit the bracket")
     return path
 
 
@@ -394,6 +410,7 @@ def run_simulation(state, schedule, reg, n, seed, independent=False, random_ties
         margins=margins,
         title_won=np.zeros(m.T, int),
         title_lost=np.zeros(m.T, int),
+        results={},
     )
 
 
@@ -433,6 +450,26 @@ def title_results(schedule, cutoff):
     return results
 
 
+def playoff_results(postseason, field, cutoff):
+    """Completed games between two playoff teams: the winner and both scores."""
+    m = c.m
+    ids = {str(m.IDS[t]): int(t) for t in field}
+    results = {}
+    for g in postseason:
+        h, a = ids.get(str(g["homeId"])), ids.get(str(g["awayId"]))
+        if h is None or a is None:
+            continue
+        if not g["completed"] or pd.Timestamp(g["startDate"]) >= cutoff:
+            continue
+        points = {h: int(g["homePoints"]), a: int(g["awayPoints"])}
+        if points[h] == points[a] or frozenset((h, a)) in results:
+            raise ValueError(f"Invalid playoff result: {g['id']}")
+        results[frozenset((h, a))] = dict(
+            winner=h if points[h] > points[a] else a, points=points
+        )
+    return results
+
+
 def selected_field(titles):
     """The announced seeds as team indexes, checked against the access rules."""
     m = c.m
@@ -448,16 +485,20 @@ def selected_field(titles):
     return np.array(field)
 
 
-def run_selected(state, reg, titles, n, seed, independent=False):
-    """Play the announced bracket from the frozen weekly fit; the field is known."""
+def run_selected(state, reg, titles, postseason, cutoff, n, seed, independent=False):
+    """Play the announced bracket from the frozen weekly fit; the field is known
+    and completed playoff games keep their real winners."""
     m = c.m
     if not all(np.isfinite(g["margin"]) for g in reg):
         raise ValueError("A regular-season game is unplayed after selection")
     field = selected_field(titles)
+    results = playoff_results(postseason, field, cutoff)
     eligible = np.array([m.IX[i] for i in m.MEM[2026]])
     rng = np.random.default_rng(seed)
     draws = state.draw_state(rng, n)
-    round_p = bracket_rounds(state, np.tile(field, (n, 1)), rng, draws, independent)
+    round_p = bracket_rounds(
+        state, np.tile(field, (n, 1)), rng, draws, independent, results
+    )
     playoff = np.zeros(m.T)
     playoff[field] = 1.0
     bye = np.zeros(m.T)
@@ -497,6 +538,7 @@ def run_selected(state, reg, titles, n, seed, independent=False):
         margins=None,
         title_won=title_won,
         title_lost=title_lost,
+        results=results,
     )
 
 
@@ -521,7 +563,10 @@ def build(args):
     )
     if selected:
         # Only the bracket is left, so qualification has no sensitivity to report.
-        sim = sensitivity = run_selected(state, reg, titles, args.n, args.seed)
+        postseason = json.loads((inputs / "postseason.json").read_text())
+        sim = sensitivity = run_selected(
+            state, reg, titles, postseason, cutoff, args.n, args.seed
+        )
     else:
         sim = run_simulation(state, schedule, reg, args.n, args.seed)
         print(
@@ -622,7 +667,7 @@ def build(args):
             "The filled bracket advances the model favorite in every game; round odds simulate every outcome.",
             "Weekly team strength is frozen, and simulated rounds share its uncertainty.",
             "First-round games are at the higher seed; every later round is neutral.",
-            "Playoff results are not modeled; these odds are as of the announcement.",
+            "Completed playoff games keep their real winners; the rest are simulated from the frozen weekly model.",
             "Sampling precision is not a confidence interval for real-world model accuracy.",
         ]
     else:
@@ -652,7 +697,7 @@ def build(args):
         selector="committee" if selected else "fitted_schedule_adjusted_record",
         teams=teams,
         bracket=bracket,
-        path=favorite_path(state, sim["representative"]),
+        path=favorite_path(state, sim["representative"], sim["results"]),
         rules_url=SELECTED["source"] if selected else RULES_URL,
         bracket_method=method,
         limitations=limitations,

@@ -1,6 +1,19 @@
 {
   "source": "https://www.ncaa.com/news/football/article/2026-12-06/college-football-playoff-bracket-schedule-rankings-seeds",
   "announced_at": "2026-12-06T17:00:00+00:00",
-  "first_kickoff": "2026-12-19T01:00:00+00:00",
-  "seeds": [61, 254, 87, 154, 251, 2633, 2390, 252, 84, 2641, 2294, 68]
+  "seeds": [
+    61,
+    254,
+    87,
+    154,
+    251,
+    2633,
+    2390,
+    252,
+    84,
+    2641,
+    2294,
+    68
+  ],
+  "last_refresh": "2027-01-27T00:00:00+00:00"
 }

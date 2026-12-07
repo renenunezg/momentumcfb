@@ -65,6 +65,17 @@ def validate(payload):
     ):
         raise ValueError("Invalid bracket")
     validate_path(payload["path"], bracket)
+    by_id = {t["id"]: t for t in teams}
+    stage = dict(zip(ROUNDS, ["quarterfinal", "semifinal", "final", "champion"]))
+    for g in payload["path"]:
+        if g["home_points"] is None:
+            continue
+        loser = g["away"] if g["winner"] == g["home"] else g["home"]
+        if (
+            by_id[g["winner"]][stage[g["round"]]] != 1
+            or by_id[loser][stage[g["round"]]] != 0
+        ):
+            raise ValueError("Odds disagree with a completed playoff game")
     if payload["stage"] == "selected" and any(
         t["playoff"] != (t["id"] in {s["team_id"] for s in bracket}) for t in teams
     ):
@@ -91,8 +102,22 @@ def validate(payload):
     return payload
 
 
+def advancing(game):
+    home, away = game["home_points"], game["away_points"]
+    if (home is None) != (away is None):
+        raise ValueError("A playoff score needs both sides")
+    if home is None:
+        return game["home"] if game["home_win_probability"] >= 0.5 else game["away"]
+    if not (isinstance(home, int) and isinstance(away, int)) or min(home, away) < 0:
+        raise ValueError("Invalid playoff score")
+    if home == away:
+        raise ValueError("A completed playoff game cannot be tied")
+    return game["home"] if home > away else game["away"]
+
+
 def validate_path(path, bracket):
-    """Replay the filled bracket: pairings follow the seeds and favorites advance."""
+    """Replay the filled bracket: pairings follow the seeds, a completed game
+    advances its real winner, and every other game advances the favorite."""
     team = {s["seed"]: s["team_id"] for s in bracket}
     seed = {t: s for s, t in team.items()}
     if [g["round"] for g in path] != [
@@ -106,7 +131,7 @@ def validate_path(path, bracket):
             or g["home_seed"] != seed.get(g["home"])
             or g["away_seed"] != seed.get(g["away"])
             or g["home_seed"] >= g["away_seed"]
-            or g["winner"] != (g["home"] if p >= 0.5 else g["away"])
+            or g["winner"] != advancing(g)
         ):
             raise ValueError("Invalid bracket game")
     winners = [g["winner"] for g in path]
