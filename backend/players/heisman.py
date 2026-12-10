@@ -21,7 +21,7 @@ from backend.features.scoring import _division_one_schedule, _split_week_zero
 from backend.players.heisman_seed import SEED_PATH
 from backend.players.ingest import read_season_source, read_weekly
 
-MODEL_VERSION = "cfb_heisman_share_v3"
+MODEL_VERSION = "cfb_heisman_share_v4"
 EVALUATION_KIND = "expanding_window_model_weekly"
 # 300 left the eventual winner off 8% of weekly boards from 2012 to 2025
 # (low-volume quarterbacks early, receivers all year); 600 leaves him off 1%.
@@ -33,6 +33,9 @@ RATE_PRIOR_GAMES = 4.0
 POWER_CONFERENCES = {"SEC", "Big Ten", "Big 12", "ACC", "Pac-12", "Pac-10", "Big East"}
 POWER_INDEPENDENTS = {"Notre Dame"}
 POSITION_DUMMIES = ("QB", "RB", "WR")
+# Peer groups for production measured against the same position in the same
+# weekly pool; defenders and unlisted positions get zero.
+PEER_GROUPS = {"QB": "QB", "RB": "RB", "FB": "RB", "WR": "receiver", "TE": "receiver"}
 
 RATE_FEATURES = [
     "pass_yards",
@@ -69,6 +72,11 @@ FEATURES = (
     + CONTEXT_FEATURES
     + [f"is_{position}" for position in POSITION_DUMMIES]
     + ["is_defender"]
+    # Per-game rates add linearly, so a dual-threat quarterback stacks passing,
+    # rushing and touchdown terms that a receiver cannot reach. Scrimmage yards
+    # as a z-score within the position lowered held-out ballot cross-entropy
+    # in 2011-2021 and again in 2022-2025; the touchdown z-score added nothing.
+    + ["yards_pos_z"]
 )
 
 BOARD_COLUMNS = [
@@ -341,11 +349,26 @@ def candidate_pool(players: pd.DataFrame) -> pd.DataFrame:
         .sort_values(["defense_usage", "athlete_id"], ascending=[False, True])
         .head(half)
     )
-    return (
+    pool = (
         pd.concat([offense, defense])
         .drop_duplicates("athlete_id")
         .reset_index(drop=True)
     )
+    pool["yards_pos_z"] = _peer_z(
+        pool,
+        pool["pass_yards_per_game"]
+        + pool["rush_yards_per_game"]
+        + pool["receiving_yards_per_game"],
+    )
+    return pool
+
+
+def _peer_z(pool: pd.DataFrame, value: pd.Series) -> pd.Series:
+    """A z-score against the same position group within this weekly pool."""
+    group = pool["position"].map(PEER_GROUPS)
+    grouped = value.groupby(group)
+    spread = grouped.transform("std").replace(0.0, np.nan)
+    return ((value - grouped.transform("mean")) / spread).fillna(0.0)
 
 
 def _match_seed(
