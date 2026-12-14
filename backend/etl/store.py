@@ -104,6 +104,24 @@ def completed_forecast_run(kind: str, season: int, week: int) -> Path:
     return directory
 
 
+def normalize_weekly_projections(
+    projections: pd.DataFrame, schedule: pd.DataFrame, week: int
+) -> pd.DataFrame:
+    """Normalize old bowl archives only when the frozen schedule proves the week."""
+    if projections["week"].eq(week).fillna(False).all():
+        return projections
+    by_game = schedule.set_index("game_id", verify_integrity=True)
+    ids = projections["game_id"]
+    if (
+        "week" not in by_game
+        or not ids.map(by_game["model_week"]).eq(week).fillna(False).all()
+        or not ids.map(by_game["week"]).eq(projections["week"]).fillna(False).all()
+        or not projections["week"].between(1, week - 1).all()
+    ):
+        raise ValueError("weekly projections contain another model week")
+    return projections.assign(week=week)
+
+
 def read_preseason_forecast_artifact(
     season: int,
     week: int,

@@ -1235,6 +1235,19 @@ def test_kickoff_window_requires_pregame_anchor_and_postkick_provider_state(
     frozen = load_weekly_capture_forecast(directory, 2026)
     assert frozen["anchors"]["game_id"].tolist() == [101]
     assert frozen["anchors"]["home_margin"].tolist() == [4.0]
+    # Bowl week 1 in a legacy archive still belongs to the chronological
+    # forecast week, but only if the schedule confirms both labels.
+    forecast["projections"].assign(week=1).to_parquet(directory / "projections.parquet")
+    with pytest.raises(ValueError, match="another model week"):
+        load_weekly_capture_forecast(directory, 2026)
+    forecast["schedule_coverage"].assign(week=1).to_parquet(
+        directory / "schedule_coverage.parquet"
+    )
+    bowl = load_weekly_capture_forecast(directory, 2026)
+    assert bowl["anchors"]["model_week"].tolist() == [2]
+    pd.testing.assert_frame_equal(bowl["projections"], frozen["projections"])
+    forecast["projections"].to_parquet(directory / "projections.parquet")
+    forecast["schedule_coverage"].to_parquet(directory / "schedule_coverage.parquet")
     actual_target = kickoff.resolve_kickoff_target(
         2026, frames, as_of=pregame, schedule=frozen["schedule_coverage"]
     )

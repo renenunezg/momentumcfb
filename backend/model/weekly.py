@@ -281,6 +281,9 @@ def _decorate_outputs(
     )
 
     by_game = target.set_index("game_id")
+    # The provider restarts week numbering for bowls. Publish the same
+    # chronological week as the ratings, retaining source weeks on the schedule.
+    projections["week"] = projections["game_id"].map(by_game["model_week"])
     projections["start_date"] = projections["game_id"].map(by_game["start_date"])
     projections["home_classification"] = projections["game_id"].map(
         by_game["home_classification"]

@@ -50,15 +50,18 @@ def read_state(archive, raw):
 
     expected = read("projections")
     cutoff = pd.Timestamp(expected.as_of.iloc[0])
-    week = int(expected.week.iloc[0])
+    target = read("forecast_schedule")
+    # Bowl weeks restart at 1. Replay the model week and venues as archived.
+    week = int(target.model_week.unique().item())
     training = read("training_games")
     schedule = build_weekly_scoring_games(raw, read("process_training_features"))
     # Replay the archived model information set exactly; fresh scores only condition
     # the season simulation, and cannot leak into the frozen weekly strength fit.
-    future = schedule[~schedule.game_id.isin(training.game_id)].copy()
+    archived = pd.concat([training, target], ignore_index=True)
+    future = schedule[~schedule.game_id.isin(archived.game_id)].copy()
     future["completed"] = False
     future["model_week"] = np.maximum(future.model_week, week)
-    games = pd.concat([training, future], ignore_index=True)
+    games = pd.concat([archived, future], ignore_index=True)
     priors = scoring_priors_from_ratings(
         read("preseason_ratings"), read("score_noise_prior"), read("srs_prior")
     )
@@ -72,7 +75,7 @@ def read_state(archive, raw):
         read("process_prior"),
     )
     state.forecast_week = week
-    reproduced = state.project(read("forecast_schedule")).set_index("game_id")
+    reproduced = state.project(target).set_index("game_id")
     expected = expected.set_index("game_id")
     cols = ["home_margin", "model_total", "margin_sd"]
     delta = float(

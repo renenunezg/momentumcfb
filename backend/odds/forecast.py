@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from backend.etl.store import normalize_weekly_projections
 from backend.serving.anchors import validate_serving_anchors
 
 
@@ -34,7 +35,7 @@ def load_weekly_capture_forecast(directory: str | Path, season: int):
         frame = frames[name]
         if frame.empty or not frame["season"].eq(season).all():
             raise ValueError(f"weekly {name} is empty or contains another season")
-        if not frame["week"].eq(week).all():
+        if name != "projections" and not frame["week"].eq(week).all():
             raise ValueError(f"weekly {name} contains another model week")
         if not pd.to_datetime(frame["as_of"], utc=True).eq(created).all():
             raise ValueError(f"weekly {name} comes from a different forecast run")
@@ -62,6 +63,8 @@ def load_weekly_capture_forecast(directory: str | Path, season: int):
         raise ValueError("weekly forecast was created after a target game started")
     if not schedule["model_week"].eq(week).all():
         raise ValueError("weekly schedule contains another model week")
+    projections = normalize_weekly_projections(projections, schedule, week)
+    frames["projections"] = projections
     anchors = validate_serving_anchors(
         projections.rename(columns={"week": "model_week"}), str(directory)
     )

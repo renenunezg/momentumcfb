@@ -30,6 +30,7 @@ from sqlalchemy import text
 
 from backend.config import PROCESSED_DIR, RAW_DIR
 from backend.db import CFB_SCHEMA
+from backend.etl.store import normalize_weekly_projections
 from backend.grading import (
     GRADED_GAME_COLUMNS,
     PERFORMANCE_METRIC_COLUMNS,
@@ -366,6 +367,8 @@ def load_game_projections(
     )
     if schedule_path.exists():
         schedule = pd.read_parquet(schedule_path)
+        if run_directory and source != "preseason":
+            projections = normalize_weekly_projections(projections, schedule, week)
         if "conference_game" in schedule:
             key = "game_id" if "game_id" in schedule else "id"
             projections["conference_game"] = projections["game_id"].map(
