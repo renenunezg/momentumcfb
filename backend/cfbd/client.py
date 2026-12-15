@@ -154,12 +154,17 @@ class CFBDClient:
             self._persist_usage()
             try:
                 resp = self.session.get(url, params=params, timeout=timeout)
-            except requests.exceptions.ChunkedEncodingError:
-                # Requests reads the body inside get(); a truncated response
-                # must be fetched again as a whole and still costs an attempt.
+            except (
+                requests.exceptions.ChunkedEncodingError,
+                requests.exceptions.ConnectionError,
+                requests.exceptions.Timeout,
+            ) as error:
+                # Requests reads the body inside get(); a truncated, dropped or
+                # slow response must be fetched again as a whole and still
+                # costs an attempt.
                 if attempt == retries - 1:
                     raise
-                log.warning("GET %s response was truncated; retrying", path)
+                log.warning("GET %s failed (%s); retrying", path, type(error).__name__)
                 time.sleep(10 * (attempt + 1))
                 continue
             remaining = resp.headers.get("X-CallLimit-Remaining")

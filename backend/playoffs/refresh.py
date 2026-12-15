@@ -51,7 +51,8 @@ def main():
         args.inputs = args.output / now.strftime("inputs-%Y%m%dT%H%M%SZ")
         args.inputs.mkdir()
         client = CFBDClient(
-            max_calls=int(os.getenv("CFBD_MAX_CALLS", "4")),
+            # Three attempts per call: a slow full-season /games pull is retried.
+            max_calls=int(os.getenv("CFBD_MAX_CALLS", "12")),
             min_remaining=3000,
             usage_file=Path(os.environ["CFBD_USAGE_FILE"])
             if os.getenv("CFBD_USAGE_FILE")
@@ -69,7 +70,7 @@ def main():
             ("postseason", "/games", {"year": args.season, "seasonType": "postseason"}),
             ("rankings", "/rankings", {"year": args.season}),
         ]:
-            data = client.get(endpoint, params, retries=1, timeout=30)
+            data = client.get(endpoint, params)
             (args.inputs / f"{name}.json").write_text(json.dumps(data))
         (args.inputs / "retrieved.json").write_text(
             json.dumps(
