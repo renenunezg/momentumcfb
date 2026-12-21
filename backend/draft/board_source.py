@@ -10,14 +10,15 @@ from bs4 import BeautifulSoup
 POSITIONS = {"QB", "RB", "WR", "TE", "OT", "IOL", "EDGE", "DT", "LB", "CB", "S"}
 
 
-def reviewed_date(soup, prefix, now):
+def reviewed_date(soup, prefix, now, max_age_days=35):
     match = re.search(
         prefix + r" ([A-Z][a-z]+ \d{1,2}, \d{4})", soup.get_text(" ", strip=True)
     )
     if not match:
         raise ValueError(f"Missing source review date: {prefix}")
     value = datetime.strptime(match[1], "%B %d, %Y").date()
-    if not 0 <= (now.date() - value).days <= 35:
+    age = (now.date() - value).days
+    if age < 0 or (max_age_days is not None and age > max_age_days):
         raise ValueError(f"Source date is stale or in the future: {value}")
     return value.isoformat()
 
@@ -32,8 +33,11 @@ def parse_board(pages, seed, now):
     names = {v["name"]: k for k, v in board["teams"].items()}
     board["order_date"] = reviewed_date(soups["order"], "Updated", now)
     board["rank_date"] = reviewed_date(soups["rank"], "Board updated", now)
+    # Pick ownership only changes when picks are traded, so its stamp sits still
+    # for months between the trade deadline and the new league year. Its
+    # freshness is checked below, where the first round must match the order page.
     board["ownership_date"] = reviewed_date(
-        soups["capital"], "Draft picks last published", now
+        soups["capital"], "Draft picks last published", now, max_age_days=None
     )
     board["rank_source"] = "Scouting Grade"
     board["needs_date"] = reviewed_date(soups["needs"], "Needs reviewed", now)
