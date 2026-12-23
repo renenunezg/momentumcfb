@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 from sqlalchemy import text
 
+from backend.playoffs.forecast import SELECTED
 from backend.playoffs.rules import BRACKET_PATHS, ROUNDS
 from backend.playoffs.serving_payload import GAME_COLUMNS, TEAM_COLUMNS
 
@@ -91,15 +92,25 @@ def validate(payload):
             or not 0 <= g["home_win_probability"] <= 1
         ):
             raise ValueError("Invalid matchup")
-    now = datetime.now(timezone.utc)
+    validate_freshness(payload, datetime.now(timezone.utc))
+    json.dumps(payload, allow_nan=False)
+    return payload
+
+
+def validate_freshness(payload, now):
+    """Results must be from the last day. The weekly model must be from the last
+    8 days before selection. After it, one model week spans every bowl, so no
+    refit exists until they finish and the model need only postdate selection."""
     model = datetime.fromisoformat(payload["model_as_of"])
     results = datetime.fromisoformat(payload["results_as_of"])
-    if not now - timedelta(days=8) <= model <= results <= now + timedelta(
+    if payload["stage"] == "selected":
+        oldest_model = datetime.fromisoformat(SELECTED["announced_at"])
+    else:
+        oldest_model = now - timedelta(days=8)
+    if not oldest_model <= model <= results <= now + timedelta(
         minutes=5
     ) or results < now - timedelta(hours=24):
         raise ValueError("Stale or future-dated forecast; regenerate before publishing")
-    json.dumps(payload, allow_nan=False)
-    return payload
 
 
 def advancing(game):
