@@ -159,7 +159,8 @@ jobs:
         run: |
           arguments=(--season "$SEASON" --forecast-only --max-forecast-age-hours 240 --max-source-age-hours 240)
           if [[ -n "${FORECAST_DIRECTORY:-}" ]]; then
-            arguments+=(--forecast-directory "$FORECAST_DIRECTORY")
+            # One model week spans every bowl, so its forecast serves for 21 days.
+            arguments+=(--forecast-directory "$FORECAST_DIRECTORY" --max-forecast-age-hours 504)
           fi
           poetry run python -m backend kickoff-check "${arguments[@]}"
 
@@ -221,7 +222,7 @@ jobs:
           # runs at that width missed no kickoff time in weeks 5-10 of 2026.
           arguments=(--season "$SEASON" --max-wait-hours 3 --min-quota 20 --max-forecast-age-hours 240 --max-source-age-hours 240 --cluster-minutes 150)
           if [[ -n "${FORECAST_DIRECTORY:-}" ]]; then
-            arguments+=(--forecast-directory "$FORECAST_DIRECTORY")
+            arguments+=(--forecast-directory "$FORECAST_DIRECTORY" --max-forecast-age-hours 504)
           fi
           # Temporary: the ESPN fallback carries DraftKings only, so one
           # provider is the closing line while ODDS_SOURCE=espn.
